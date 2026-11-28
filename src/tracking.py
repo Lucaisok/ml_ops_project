@@ -1,6 +1,6 @@
 import mlflow
 
-from src.config import MLFLOW_EXPERIMENT_NAME, MLFLOW_TRACKING_URI
+from src.config import DEVELOPER, MLFLOW_EXPERIMENT_NAME, MLFLOW_TRACKING_URI
 
 
 def setup_mlflow(
@@ -17,7 +17,7 @@ def setup_mlflow(
     if exp is None:
         experiment_id = mlflow.create_experiment(  # pyright: ignore[reportUnknownMemberType]
             name=experiment_name,
-            tags={"developer": "Luca Tomarelli"},
+            tags={"developer": DEVELOPER},
         )
         print(f"Created experiment: {experiment_name} (ID: {experiment_id})")
     else:

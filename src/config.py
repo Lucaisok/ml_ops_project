@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,9 +20,21 @@ MLFLOW_EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "green-taxi-monitor
 FEATURES = ["PULocationID", "DOLocationID", "trip_distance"]
 TARGET = "duration"
 
-TAGS = {  # type: ignore
+TEST_SIZE = 0.2
+RANDOM_STATE = 42
+
+DEVELOPER = "Luca Tomarelli"
+MODEL_NAME = "green-taxi-ride-duration"
+PRODUCTION_ALIAS = "production"
+
+MODEL_DIR = PROJECT_ROOT / "models"
+MODEL_PATH = MODEL_DIR / "model.joblib"
+REPORTS_DIR = PROJECT_ROOT / "reports"
+METRICS_PATH = REPORTS_DIR / "train_metrics.json"
+
+TAGS: dict[str, Any] = {
     "model": "linear regression",
-    "developer": "<your-name>",
+    "developer": DEVELOPER,
     "dataset": f"{COLOR}-taxi",
     "year": YEAR,
     "month": MONTH,

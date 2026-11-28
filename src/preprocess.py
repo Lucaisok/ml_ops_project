@@ -3,7 +3,7 @@ from typing import cast
 import pandas as pd
 from sklearn.model_selection import train_test_split  # pyright: ignore[reportUnknownVariableType]
 
-from src.config import FEATURES, TARGET
+from src.config import FEATURES, RANDOM_STATE, TARGET, TEST_SIZE
 
 
 def preprocess_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -28,5 +28,5 @@ def split_data(df: pd.DataFrame) -> SplitData:
 
     return cast(
         SplitData,
-        train_test_split(X, y, random_state=42, test_size=0.2),
+        train_test_split(X, y, random_state=RANDOM_STATE, test_size=TEST_SIZE),
     )

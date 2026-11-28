@@ -1,3 +1,12 @@
+"""Train the ride-duration model, log it to MLflow and promote it if it beats production.
+
+Run with: uv run python -m src.train
+"""
+
+import json
+from typing import Any, cast
+
+import joblib  # pyright: ignore[reportMissingTypeStubs]
 import mlflow
 import mlflow.sklearn as mlflow_sklearn
 from mlflow import MlflowClient
@@ -7,56 +16,141 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import root_mean_squared_error
 from sklearn.pipeline import make_pipeline  # pyright: ignore[reportUnknownVariableType]
 
-from src.config import TAGS
+from src.config import (
+    COLOR,
+    FEATURES,
+    METRICS_PATH,
+    MODEL_DIR,
+    MODEL_NAME,
+    MODEL_PATH,
+    MONTH,
+    PRODUCTION_ALIAS,
+    RANDOM_STATE,
+    REPORTS_DIR,
+    TAGS,
+    TARGET,
+    TEST_SIZE,
+    YEAR,
+)
 from src.load_data import get_data
 from src.preprocess import preprocess_data, split_data
+from src.tracking import setup_mlflow
 
 
-def train_model():
+def ensure_registered_model(client: MlflowClient) -> None:
+    """Create the registered model on first use; reuse it afterwards."""
+    try:
+        client.create_registered_model(
+            name=MODEL_NAME,
+            tags={"framework": "scikit-learn"},
+            description="Model to predict ride duration in NYC",
+        )
+    except MlflowException as exc:
+        # Reuse the model only if it already exists; re-raise any other MLflow error.
+        if exc.error_code != "RESOURCE_ALREADY_EXISTS":
+            raise
+        print(f"Registered model {MODEL_NAME} already exists. Reusing it.")
+
+
+def get_production_rmse(client: MlflowClient) -> float | None:
+    """Return the logged RMSE of the current production model, or None if there is none."""
+    aliases = cast(dict[str, Any], client.get_registered_model(MODEL_NAME).aliases)  # type: ignore
+    version = aliases.get(PRODUCTION_ALIAS)
+    if version is None:
+        return None
+
+    run_id = client.get_model_version(MODEL_NAME, str(version)).run_id
+    if run_id is None:
+        return None
+
+    return client.get_run(run_id).data.metrics.get("rmse")
+
+
+def train_model() -> dict[str, Any]:
+    """Train, evaluate, log and register the model. Returns a summary of the run."""
+    setup_mlflow()
+
     data = get_data()
     processed_data = preprocess_data(data)
-    (X_train, X_test, y_train, y_test) = split_data(processed_data)
+    X_train, X_test, y_train, y_test = split_data(processed_data)
 
-    with mlflow.start_run():
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
         mlflow.set_tags(tags=TAGS)
+        mlflow.log_params(
+            {
+                "year": YEAR,
+                "month": MONTH,
+                "color": COLOR,
+                "features": FEATURES,
+                "target": TARGET,
+                "test_size": TEST_SIZE,
+                "random_state": RANDOM_STATE,
+                "n_train": len(X_train),
+                "n_test": len(X_test),
+            }
+        )
 
         pipeline = make_pipeline(DictVectorizer(), LinearRegression())
         pipeline.fit(X_train.to_dict(orient="records"), y_train)  # pyright: ignore[reportUnknownMemberType]
 
         y_pred = pipeline.predict(X_test.to_dict(orient="records"))  # pyright: ignore[reportUnknownMemberType]
-        rmse = root_mean_squared_error(y_test, y_pred)
+        rmse = float(root_mean_squared_error(y_test, y_pred))
         mlflow.log_metric("rmse", rmse)
+
         model_info = mlflow_sklearn.log_model(  # pyright: ignore[reportUnknownMemberType]
             sk_model=pipeline, name="mlflow-model", serialization_format="skops"
         )
-        active_run = mlflow.active_run()
-        assert active_run is not None
-        run_id = active_run.info.run_id
 
         client = MlflowClient()
-        model_name = "green-taxi-ride-duration"
+        ensure_registered_model(client)
 
-        try:
-            client.create_registered_model(
-                name=model_name,
-                tags={"framework": "scikit-learn"},
-                description="Model to predict ride duration in NYC",
-            )
-        except MlflowException as exc:
-            # Reuse the model only if it already exists; re-raise any other MLflow error.
-            if exc.error_code != "RESOURCE_ALREADY_EXISTS":
-                raise
-            print(f"Registered model {model_name} already exists. Reusing it.")
+        # Read the current production RMSE before registering the new version.
+        production_rmse = get_production_rmse(client)
 
         mv = client.create_model_version(
-            name=model_name,
+            name=MODEL_NAME,
             source=model_info.model_uri,
             model_id=model_info.model_id,
             run_id=run_id,
         )
 
-        client.set_registered_model_alias(
-            name=model_name,
-            version=mv.version,
-            alias="production",
-        )
+        promoted = production_rmse is None or rmse < production_rmse
+        if promoted:
+            client.set_registered_model_alias(
+                name=MODEL_NAME, version=mv.version, alias=PRODUCTION_ALIAS
+            )
+            print(
+                f"Promoted {MODEL_NAME} v{mv.version} to '{PRODUCTION_ALIAS}' "
+                f"(RMSE {rmse:.4f} vs previous {production_rmse})"
+            )
+        else:
+            print(
+                f"Registered {MODEL_NAME} v{mv.version} but kept the current "
+                f"'{PRODUCTION_ALIAS}' model (RMSE {rmse:.4f} >= {production_rmse})"
+            )
+        mlflow.set_tag("promoted", promoted)
+
+    # The local model file always mirrors the current production model.
+    if promoted:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        joblib.dump(pipeline, MODEL_PATH)  # pyright: ignore[reportUnknownMemberType]
+        print(f"Saved model to {MODEL_PATH}")
+
+    summary: dict[str, Any] = {
+        "run_id": run_id,
+        "rmse": rmse,
+        "model_name": MODEL_NAME,
+        "model_version": mv.version,
+        "promoted": promoted,
+        "previous_production_rmse": production_rmse,
+    }
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    METRICS_PATH.write_text(json.dumps(summary, indent=2))
+    print(f"Saved metrics to {METRICS_PATH}")
+
+    return summary
+
+
+if __name__ == "__main__":
+    train_model()
