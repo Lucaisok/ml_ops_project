@@ -8,7 +8,7 @@ from src.config import COLOR, MONTH, YEAR
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
-def load_data(year: int = YEAR, month: int = MONTH, color: str = COLOR) -> pd.DataFrame:
+def get_data(year: int = YEAR, month: int = MONTH, color: str = COLOR) -> pd.DataFrame:
     filename = f"{color}_tripdata_{year}-{month:02d}.parquet"
     data_path = DATA_DIR / filename
     data_path.parent.mkdir(parents=True, exist_ok=True)

@@ -18,3 +18,13 @@ MLFLOW_EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "green-taxi-monitor
 
 FEATURES = ["PULocationID", "DOLocationID", "trip_distance"]
 TARGET = "duration"
+
+TAGS = {  # type: ignore
+    "model": "linear regression",
+    "developer": "<your-name>",
+    "dataset": f"{COLOR}-taxi",
+    "year": YEAR,
+    "month": MONTH,
+    "features": FEATURES,
+    "target": TARGET,
+}

@@ -15,7 +15,7 @@ def setup_mlflow(
 
     exp = mlflow.get_experiment_by_name(experiment_name)
     if exp is None:
-        experiment_id = mlflow.create_experiment(
+        experiment_id = mlflow.create_experiment(  # pyright: ignore[reportUnknownMemberType]
             name=experiment_name,
             tags={"developer": "Luca Tomarelli"},
         )
@@ -24,5 +24,5 @@ def setup_mlflow(
         experiment_id = exp.experiment_id
         print(f"Using existing experiment: {experiment_name} (ID: {experiment_id})")
 
-    mlflow.set_experiment(experiment_name)
+    mlflow.set_experiment(experiment_name)  # pyright: ignore[reportUnknownMemberType]
     return experiment_id
