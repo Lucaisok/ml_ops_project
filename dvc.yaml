@@ -1,0 +1,13 @@
+stages:
+  train:
+    cmd: uv run python -m src.train
+    deps:
+      - data/green_tripdata_2024-01.parquet
+      - src/train.py
+      - src/preprocess.py
+      - src/config.py
+    outs:
+      - models/model.joblib
+    metrics:
+      - reports/train_metrics.json:
+          cache: false

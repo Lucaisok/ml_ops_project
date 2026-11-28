@@ -131,11 +131,11 @@ def train_model() -> dict[str, Any]:
             )
         mlflow.set_tag("promoted", promoted)
 
-    # The local model file always mirrors the current production model.
-    if promoted:
-        MODEL_DIR.mkdir(parents=True, exist_ok=True)
-        joblib.dump(pipeline, MODEL_PATH)  # pyright: ignore[reportUnknownMemberType]
-        print(f"Saved model to {MODEL_PATH}")
+    # Always save this run's model: it is the DVC stage output, and DVC removes
+    # outputs before running the stage. Production is tracked by the MLflow alias.
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(pipeline, MODEL_PATH)  # pyright: ignore[reportUnknownMemberType]
+    print(f"Saved model to {MODEL_PATH}")
 
     summary: dict[str, Any] = {
         "run_id": run_id,
