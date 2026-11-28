@@ -1,0 +1,51 @@
+name: CML
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  train-and-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.26"
+
+      - uses: iterative/setup-cml@v2.1.0
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The DVC remote is local-only, so CI fetches the same file from the source.
+      # Replace with `uv run dvc pull` once a cloud remote is configured.
+      - name: Download taxi data
+        run: |
+          mkdir -p data
+          curl -L --fail -o data/green_tripdata_2024-01.parquet \
+            https://d37ci6vzurychx.cloudfront.net/trip-data/green_tripdata_2024-01.parquet
+
+      - name: Train model (DVC pipeline)
+        env:
+          MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+        run: uv run dvc repro
+
+      - name: Publish CML report
+        env:
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "## Training report" > report.md
+          echo '```json' >> report.md
+          cat reports/train_metrics.json >> report.md
+          echo '```' >> report.md
+          cml comment create report.md
