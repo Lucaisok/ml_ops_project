@@ -49,7 +49,14 @@ uv run mlflow ui --backend-store-uri sqlite:///mlflow.db   # http://127.0.0.1:50
 
 ### In CI
 
-[.github/workflows/cml.yaml](.github/workflows/cml.yaml) runs the same pipeline on every pull request to `main` and posts the training metrics as a PR comment.
+[.github/workflows/cml.yaml](.github/workflows/cml.yaml) runs on every pull request to `main`:
+
+1. Trains the model with `dvc repro`, logging to a fresh MLflow SQLite store.
+2. Runs the API smoke tests against the model it just trained (see [Tests](#tests)).
+3. Uploads `mlflow.db`, `mlruns/`, the model and the metrics as the workflow artifact `mlflow-run-<number>`, kept for 30 days.
+4. Posts the training metrics and a link to the run as a PR comment.
+
+To inspect a CI training run, download the artifact from the run's **Summary** page, unzip it into an empty folder, and run `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db` there.
 
 ## 3. Start the API
 
@@ -168,6 +175,23 @@ How the pieces connect:
 
 Stop the stack with `docker compose down`. Prometheus data is not persisted, so the graphs start empty on the next `up`.
 
+## Tests
+
+```bash
+uv run pytest -v
+```
+
+[tests/test_api.py](tests/test_api.py) has 11 smoke tests that start the API in-process with the real `models/model.joblib`:
+
+- `/health` responds.
+- `/predict` returns a plausible duration for a 1.8-mile trip and reports the right model run ID.
+- A longer trip is predicted to take longer.
+- Invalid or missing inputs return `422`.
+- Each prediction is written to the log (a temp file during tests, so `logs/predictions.jsonl` is never touched).
+- `/metrics` counts predictions and errors.
+
+The tests are skipped if no model has been trained yet.
+
 ## Monitoring at a glance
 
 | Tool | Answers | Data | When |
@@ -186,3 +210,4 @@ Stop the stack with `docker compose down`. Prometheus data is not persisted, so 
 | `mlflow.db`, `mlruns/` | training | No |
 | `logs/predictions.jsonl` | API | No |
 | `reports/*.html` | `generate_report` | No |
+| `mlflow-run-<n>` artifact | CI | GitHub Actions, 30 days |
