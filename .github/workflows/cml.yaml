@@ -65,6 +65,9 @@ jobs:
           echo "## Training report" > report.md
           echo '```json' >> report.md
           cat reports/train_metrics.json >> report.md
+          # The JSON has no trailing newline; without this the closing fence lands on the
+          # last line and the code block swallows the rest of the comment.
+          echo "" >> report.md
           echo '```' >> report.md
           echo "" >> report.md
           echo "API smoke tests passed. MLflow store: artifact \`mlflow-run-${{ github.run_number }}\` on the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})." >> report.md
