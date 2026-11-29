@@ -168,6 +168,39 @@ Below about 300 requests, a normal batch can still be flagged, so use batches of
 - **Retraining on drift is not automated.** `--fail-on-drift` provides the signal, but no scheduled job acts on it yet.
 - **Prometheus data is not persisted** between `docker compose down` and `up`.
 
+## Project retrospective
+
+### 1. What steps did I take to complete the project?
+
+Each step was a separate pull request, so the history shows how the system was built up.
+
+1. **Refactored the notebook.** I verified the notebook's baseline, then split it into `load_data`, `preprocess`, `tracking` and `train` modules, with all settings in `config.py`, so training runs with a single command.
+2. **Made training reproducible.** I tracked the January parquet with DVC, defined the `train` stage in `dvc.yaml`, and logged every run to MLflow: parameters, RMSE, tags and the model. New versions are registered, and the `production` alias moves only when the RMSE improves.
+3. **Automated training.** A GitHub Actions workflow with CML retrains on every pull request and posts the metrics as a PR comment.
+4. **Served the model.** A FastAPI service loads the model at startup and exposes `/predict` with a validated request and response schema.
+5. **Instrumented the API.** I added Prometheus metrics for traffic, errors and latency, plus histograms of the predictions and of `trip_distance`. Every prediction is written to a JSONL log.
+6. **Built the monitoring loop.** A script replays real, unseen February trips, optionally shifted. An Evidently report compares the logged requests with the training data. Docker Compose runs the API, Prometheus and a provisioned Grafana dashboard.
+7. **Hardened CI.** I added API smoke tests that run against the freshly trained model, and CI now keeps each MLflow run as a downloadable artifact.
+8. **Ran the drift experiment and documented it.** I sent a normal and a shifted batch through the full stack, captured the evidence, and wrote this README and [RUNNING.md](RUNNING.md).
+
+### 2. What challenges did I face?
+
+- **False drift alarms.** Evidently's default categorical test flagged a random sample of the *training data itself* as drifted, because about 260 taxi zones are too sparse for a few hundred requests. I measured the false-alarm rate against January-vs-January controls, switched the zone columns to chi-square, and rely on the "half of the columns" dataset rule.
+- **Errors that never showed up in Grafana.** Prometheus's `rate()` misses a counter's first jump when the series doesn't exist until the first error. The first 422s therefore showed a 0% error rate. The fix was to create the error series at zero when the API starts.
+- **A dashboard that never drew its charts.** A 5-second auto-refresh cancelled queries that took longer than 5 seconds under load, so the time-series panels stayed empty. Raising the refresh to 10 seconds fixed it, but finding it took reading Grafana's server logs, not the UI.
+- **CI without access to the data or the tracking server.** The DVC remote is a local folder, so CI downloads the source parquet instead. The MLflow store on the runner is thrown away after each job, so I upload it as an artifact to keep evidence of each training run.
+- **A malformed CML comment.** The metrics JSON has no trailing newline, so the closing code fence landed on the same line and the code block swallowed the rest of the comment. It was a small bug that was only visible on GitHub.
+- **Scope of the model.** `trip_distance` is only known after the ride, so the model can't be used at pickup time. I kept the project framed as historical replay and say so explicitly.
+
+### 3. What would I do differently with more time?
+
+- **Serve the model the registry chose.** Load `models:/green-taxi-ride-duration@production` at API startup instead of the latest DVC output, so the promotion decision actually controls what is served.
+- **Close the retraining loop.** Add a scheduled workflow that runs the drift report on recent traffic and, on `--fail-on-drift`, retrains on newer data and opens a PR with the new metrics.
+- **Use shared infrastructure.** A cloud DVC remote (S3/GCS), so CI can use `dvc pull` with byte-identical data, and a persistent MLflow tracking server instead of per-run artifacts.
+- **Alert, don't just display.** Add Grafana or Prometheus alert rules on error rate, latency and the live drift signals, and keep Prometheus data between restarts.
+- **Monitor drift continuously.** Run Evidently over sliding windows and push the drift scores to Prometheus, so statistical drift shows on the same dashboard as the operational metrics.
+- **Build a pickup-time model.** Replace the measured `trip_distance` with features known at pickup (zone-to-zone distance, time of day, weekday) and compare it against more expressive models, such as gradient boosting.
+
 ## Project structure
 
 ```text
