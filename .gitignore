@@ -165,3 +165,6 @@ cython_debug/
 /mlruns/
 /mlartifacts/
 /mlflow.db*
+
+# API prediction log (input for Evidently)
+/logs/
