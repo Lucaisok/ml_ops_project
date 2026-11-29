@@ -9,12 +9,13 @@ from typing import Any, cast
 import joblib  # pyright: ignore[reportMissingTypeStubs]
 import mlflow
 import mlflow.sklearn as mlflow_sklearn
+import pandas as pd
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import root_mean_squared_error
-from sklearn.pipeline import make_pipeline  # pyright: ignore[reportUnknownVariableType]
+from sklearn.pipeline import Pipeline, make_pipeline  # pyright: ignore[reportUnknownVariableType]
 
 from src.config import (
     COLOR,
@@ -33,7 +34,7 @@ from src.config import (
     YEAR,
 )
 from src.load_data import get_data
-from src.preprocess import preprocess_data, split_data
+from src.preprocess import SplitData, preprocess_data, split_data
 from src.tracking import setup_mlflow
 
 
@@ -66,13 +67,29 @@ def get_production_rmse(client: MlflowClient) -> float | None:
     return client.get_run(run_id).data.metrics.get("rmse")
 
 
+def load_split(year: int = YEAR, month: int = MONTH) -> SplitData:
+    """Download (if needed), clean and split one month of trips."""
+    return split_data(preprocess_data(get_data(year=year, month=month)))
+
+
+def fit_pipeline(X_train: pd.DataFrame, y_train: "pd.Series[float]") -> Pipeline:
+    """Fit the DictVectorizer + LinearRegression pipeline."""
+    pipeline = make_pipeline(DictVectorizer(), LinearRegression())
+    pipeline.fit(X_train.to_dict(orient="records"), y_train)  # pyright: ignore[reportUnknownMemberType]
+    return pipeline
+
+
+def evaluate_rmse(model: Any, X: pd.DataFrame, y: "pd.Series[float]") -> float:
+    """RMSE in minutes of `model` on (X, y)."""
+    y_pred = model.predict(X.to_dict(orient="records"))
+    return float(root_mean_squared_error(y, y_pred))
+
+
 def train_model() -> dict[str, Any]:
     """Train, evaluate, log and register the model. Returns a summary of the run."""
     setup_mlflow()
 
-    data = get_data()
-    processed_data = preprocess_data(data)
-    X_train, X_test, y_train, y_test = split_data(processed_data)
+    X_train, X_test, y_train, y_test = load_split()
 
     with mlflow.start_run() as run:
         run_id = run.info.run_id
@@ -91,11 +108,8 @@ def train_model() -> dict[str, Any]:
             }
         )
 
-        pipeline = make_pipeline(DictVectorizer(), LinearRegression())
-        pipeline.fit(X_train.to_dict(orient="records"), y_train)  # pyright: ignore[reportUnknownMemberType]
-
-        y_pred = pipeline.predict(X_test.to_dict(orient="records"))  # pyright: ignore[reportUnknownMemberType]
-        rmse = float(root_mean_squared_error(y_test, y_pred))
+        pipeline = fit_pipeline(X_train, y_train)
+        rmse = evaluate_rmse(pipeline, X_test, y_test)
         mlflow.log_metric("rmse", rmse)
 
         model_info = mlflow_sklearn.log_model(  # pyright: ignore[reportUnknownMemberType]

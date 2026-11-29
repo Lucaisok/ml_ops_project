@@ -14,6 +14,7 @@ This guide takes you from a fresh clone to a trained model, a running prediction
 | 4. Send traffic | `uv run python -m src.send_sample_requests` | `logs/predictions.jsonl`, Prometheus metrics |
 | 5. Drift report | `uv run python -m src.generate_report` | `reports/drift_report.html` |
 | 6. Monitoring stack | `docker compose up -d --build` | API + Prometheus + Grafana in Docker |
+| 7. Retrain on drift | `uv run python -m src.retrain_on_drift` | `reports/retrain_decision.json`, maybe a new production model |
 
 ## 1. Install
 
@@ -129,9 +130,9 @@ The report compares two datasets:
 - **Reference:** the held-out January test split, scored by the same `models/model.joblib` the API serves.
 - **Current:** the rows in `logs/predictions.jsonl`.
 
-It checks `PULocationID`, `DOLocationID`, `trip_distance` and `prediction` for drift, and adds a data summary. Open `reports/drift_report.html` in a browser. The terminal also prints which columns drifted and whether the whole dataset counts as drifted (at least 50% of columns).
+It checks `PULocationID`, `DOLocationID`, `trip_distance` and `prediction` for drift, and adds a data summary. Open `reports/drift_report.html` in a browser. The terminal also prints which columns drifted and whether the whole dataset counts as drifted (at least 3 of the 4 columns).
 
-Drift tests: `trip_distance` and `prediction` use Evidently's default test (Wasserstein distance for large reference sets). The zone IDs use **chi-square** instead of the default Jensen-Shannon distance, because with about 260 zones and a few hundred requests, Jensen-Shannon flagged even a random sample of the training data as drifted. `DOLocationID` is usually flagged even for normal February traffic, because chi-square picks up small changes in the zone mix. That's why the dataset verdict needs at least two of the four columns to drift. Use batches of **300 or more**: in testing, a normal batch of 100 was flagged as drifted (`prediction` just over its threshold), while 300 and 1,000 normal requests were not, and a ×3 distance shift was detected with 100% of columns drifted.
+Drift tests: `trip_distance` and `prediction` use Evidently's default test (Wasserstein distance for large reference sets). The zone IDs use **chi-square** instead of the default Jensen-Shannon distance, because with about 260 zones and a few hundred requests, Jensen-Shannon flagged even a random sample of the training data as drifted. `DOLocationID` is usually flagged even for normal February traffic, because chi-square picks up small changes in the zone mix. Sometimes both zone columns are flagged. That's why the dataset verdict needs **3 of the 4 columns** to drift: in testing, every normal February batch (100 to 1,500 requests) stayed at or below 2 of 4, and every ×3 distance shift reached 3 or 4 of 4. The trade-off is that a shift in distance and predictions alone, with an unchanged zone mix, would not count as dataset drift; the per-column results in the report still show it. Batches of 300 or more give the most stable results.
 
 `--fail-on-drift` makes the script exit with code `1` when it finds dataset drift, so it can trigger retraining in a script or CI job.
 
@@ -175,6 +176,34 @@ How the pieces connect:
 
 Stop the stack with `docker compose down`. Prometheus data is not persisted, so the graphs start empty on the next `up`.
 
+## 7. Retrain on drift
+
+```bash
+uv run python -m src.retrain_on_drift                        # check the API prediction log
+uv run python -m src.retrain_on_drift --current-month 2      # check February trips instead
+uv run python -m src.retrain_on_drift --current-month 2 --distance-factor 3   # simulate drift
+```
+
+What happens:
+
+1. **Drift check.** It compares the current data with the January reference and writes `reports/retrain_drift_report.html`.
+2. **No dataset drift (3 of 4 columns)?** It stops and keeps the current model. `--force` retrains anyway.
+3. **Drift?** It trains a challenger on the newer month: `--train-month`, which defaults to `--current-month`, otherwise February.
+4. **Fair comparison.** It evaluates the challenger and the registry's `production` model on the same test split of that month.
+5. **Promote or keep.** The challenger is always registered in MLflow (tag `trigger=drift`). If it wins, it gets the `production` alias and replaces `models/model.joblib` and `reports/train_metrics.json`. Run `docker compose restart api` to serve it.
+
+The decision is saved in `reports/retrain_decision.json`.
+
+**This changes your local state when a model is promoted.** It moves the `production` alias in your MLflow registry and overwrites `models/model.joblib`, after which `dvc status` reports the model as changed. Run `uv run dvc repro` to return to the pipeline's model.
+
+### In CI
+
+[.github/workflows/retrain-on-drift.yaml](.github/workflows/retrain-on-drift.yaml) runs on the 1st of each month and from **Actions → Retrain on drift → Run workflow**:
+
+- **Inputs:** `current_month` (default `2`) and `distance_factor` (default `1.0`; use `3` to see the retraining path).
+- **What it does:** it trains the January baseline as production in a fresh MLflow store, then runs the drift check and possible retraining.
+- **Results:** the job summary shows the decision. The artifact `retrain-on-drift-<n>` holds the drift report, the decision JSON, the model and the MLflow store.
+
 ## Tests
 
 ```bash
@@ -209,5 +238,6 @@ The tests are skipped if no model has been trained yet.
 | `reports/train_metrics.json` | `dvc repro` | Yes |
 | `mlflow.db`, `mlruns/` | training | No |
 | `logs/predictions.jsonl` | API | No |
-| `reports/*.html` | `generate_report` | No |
+| `reports/*.html` | `generate_report`, `retrain_on_drift` | No |
+| `reports/retrain_decision.json` | `retrain_on_drift` | No |
 | `mlflow-run-<n>` artifact | CI | GitHub Actions, 30 days |

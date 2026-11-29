@@ -16,7 +16,8 @@ The model itself is deliberately simple: a linear regression on three features. 
 | Test RMSE (January) | **5.07 min** |
 | Replay on unseen February trips (1,500 requests) | MAE 3.45 min, no dataset drift |
 | Replay with `trip_distance` ×3 (600 requests) | MAE 13.31 min, **dataset drift detected** (4/4 columns) |
-| CI | Trains, runs 11 API smoke tests and stores the MLflow run on every PR |
+| Retraining on drift | Challenger trained on February beats production on February's test split (RMSE 5.31 vs 5.35) and is promoted |
+| CI | Trains, runs 11 API smoke tests and stores the MLflow run on every PR; a monthly workflow checks drift and retrains |
 
 ## Architecture
 
@@ -35,6 +36,9 @@ flowchart LR
     API --> L["logs/predictions.jsonl"]
     L --> E["Evidently<br/>drift report"]
     D --> E
+    E -- "dataset drift" --> R["Retrain on newer month<br/>challenger vs production"]
+    R -- "if better" --> ML
+    R -- "if better" --> M
 ```
 
 | Stage | Tool | Code |
@@ -46,6 +50,7 @@ flowchart LR
 | Serving | FastAPI + Docker | [src/api.py](src/api.py), [Dockerfile](Dockerfile) |
 | Metrics | Prometheus + Grafana | [monitoring/](monitoring/), [docker-compose.yaml](docker-compose.yaml) |
 | Drift | Evidently | [src/generate_report.py](src/generate_report.py) |
+| Retraining on drift | Evidently + MLflow + GitHub Actions | [src/retrain_on_drift.py](src/retrain_on_drift.py), [retrain-on-drift.yaml](.github/workflows/retrain-on-drift.yaml) |
 | Tests | pytest | [tests/test_api.py](tests/test_api.py) |
 
 ## Quick start
@@ -129,7 +134,7 @@ The screenshot below covers the drift demo: normal February traffic, then a batc
 - **Reference:** the January test split, scored by the same model artifact the API serves.
 - **Current:** the logged API requests.
 
-It tests `PULocationID`, `DOLocationID`, `trip_distance` and `prediction` for drift, and writes an HTML report. The dataset counts as drifted when at least half of the columns drift. `--fail-on-drift` exits with code 1, which is the hook for a retraining job.
+It tests `PULocationID`, `DOLocationID`, `trip_distance` and `prediction` for drift, and writes an HTML report. The dataset counts as drifted when **at least 3 of the 4 columns** drift (see [Choosing the drift test](#choosing-the-drift-test)). `--fail-on-drift` exits with code 1, and [section 6](#6-retraining-on-drift) uses the same verdict to trigger retraining.
 
 ### Experiment: normal vs. shifted traffic
 
@@ -144,7 +149,7 @@ It tests `PULocationID`, `DOLocationID`, `trip_distance` and `prediction` for dr
 
 ### Interpretation
 
-- **Normal traffic is stable where it matters.** For February, `trip_distance` (normed Wasserstein distance 0.03) and `prediction` (0.03) are far below the 0.1 threshold. Only `DOLocationID` is flagged. With hundreds of rows, chi-square picks up small month-to-month changes in the drop-off zone mix. That is real but harmless, and the 50% rule keeps one sensitive column from raising a dataset alarm.
+- **Normal traffic is stable where it matters.** For February, `trip_distance` (normed Wasserstein distance 0.03) and `prediction` (0.03) are far below the 0.1 threshold. Only `DOLocationID` is flagged. With hundreds of rows, chi-square picks up small month-to-month changes in the drop-off zone mix. That is real but harmless, and the 3-of-4 rule keeps the sensitive zone columns from raising a dataset alarm on their own.
 - **The shift is caught in inputs and outputs.** `trip_distance` (2.0) and `prediction` (1.81) are about 20 times over the threshold. The model's error grows almost four times, from 3.45 to 13.31 minutes, because the actual durations did not change while the inputs claimed longer trips. In production, ground-truth durations arrive late or never; the drift report flags the problem **without labels**, from the inputs and predictions alone.
 - **Grafana and Evidently complement each other.** Grafana shows the shift live, within seconds. Evidently confirms it with statistical tests over full rows and gives a verdict that can drive retraining.
 
@@ -158,14 +163,45 @@ Evidently's default test for categorical columns (Jensen-Shannon distance) does 
 | February, 300 requests | drift (false alarm) | no drift |
 | Shifted, 100 requests | drift | drift |
 
-Below about 300 requests, a normal batch can still be flagged, so use batches of 300 or more.
+Chi-square still flags the zone columns for ordinary month-to-month changes in the zone mix, sometimes both at once. The dataset verdict therefore needs **3 of the 4 columns** to drift:
+
+| Batch | Drifted columns | "Half" rule (2 of 4) | Rule used (3 of 4) |
+|---|---|---|---|
+| Normal February, 300 / 1,000 / 1,500 requests | 1/4 | no | no |
+| Normal February, 600 requests | 2/4 (both zones) | drift (false alarm) | no |
+| Normal February, 100 requests | 2/4 | drift (false alarm) | no |
+| Shifted ×3, 100 / 600 / 1,000 requests | 3–4/4 | drift | drift |
+
+The trade-off is that a shift in distance and predictions alone, with an unchanged zone mix, would not count as dataset drift; the per-column results still show it.
+
+## 6. Retraining on drift
+
+[src/retrain_on_drift.py](src/retrain_on_drift.py) closes the loop:
+
+1. **Check for drift.** It runs the same drift check on the current traffic: either the API prediction log, or a sample of a month's real trips (`--current-month`).
+2. **Train a challenger.** If dataset drift is found, it trains a challenger on the newer labelled month. In production, labels such as actual durations arrive later than the requests, so retraining uses the most recent month that has them.
+3. **Compare fairly.** It evaluates the challenger *and the current production model* (loaded from the registry's `production` alias) on **the same new test split**. Each model's training RMSE comes from a different month, so comparing those would be unfair.
+4. **Promote only a better model.** The challenger always becomes a new registered version, tagged `trigger=drift`, with the drift report attached. Only if it beats production does it get the `production` alias and replace `models/model.joblib`. Restarting the API (`docker compose restart api`) then serves it.
+
+Every run writes its decision to `reports/retrain_decision.json`. In CI, it also appears as the GitHub job summary.
+
+| Run | Drift check | Outcome |
+|---|---|---|
+| February trips, real | 1/4 columns, no drift | No retraining |
+| February trips, `trip_distance` ×3 (simulated) | 3/4 columns, **drift** | Challenger RMSE 5.31 vs production 5.35 on Feb test split, **promoted** |
+| API log, after that promotion | 4/4 columns, **drift** | Challenger 5.31 vs production 5.31, **kept production** (no improvement) |
+
+The simulated shift only changes the drift check's input. Retraining always uses the real trips of the newer month, which is why the challenger is a legitimately better model for February, not a model fitted to fake distances.
+
+[.github/workflows/retrain-on-drift.yaml](.github/workflows/retrain-on-drift.yaml) runs this on the 1st of every month and on demand. Its `current_month` input picks the month to check, and `distance_factor` simulates drift. The job trains the January baseline, so `production` exists in its fresh MLflow store, then runs the drift check and possible retraining. It uploads the drift report, the decision and the MLflow store as an artifact.
 
 ## Design decisions and limitations
 
 - **The API serves the latest trained model, not the registry's `production` alias.** `dvc repro` always writes the model of the run it just trained, while MLflow keeps the promotion decision. A next step would be to load `models:/green-taxi-ride-duration@production` at API startup.
 - **The DVC remote is a local folder.** CI therefore downloads the source parquet directly. A cloud remote (S3/GCS) would let CI use `dvc pull` and guarantee byte-identical data.
 - **The CI MLflow store is temporary.** It is kept as a workflow artifact rather than on a shared tracking server.
-- **Retraining on drift is not automated.** `--fail-on-drift` provides the signal, but no scheduled job acts on it yet.
+- **Retraining in CI is a dry run.** The workflow decides and records, but it does not commit the promoted model or deploy it, because there is no shared model store or deployment target. The scheduled run also always checks the month in `current_month`; a real setup would pick the newest published month.
+- **The drift threshold is tuned to this data.** Requiring 3 of 4 columns was chosen from the test batches above; a shift that leaves the zone mix unchanged would be missed.
 - **Prometheus data is not persisted** between `docker compose down` and `up`.
 
 ## Project retrospective
@@ -182,10 +218,11 @@ Each step was a separate pull request, so the history shows how the system was b
 6. **Built the monitoring loop.** A script replays real, unseen February trips, optionally shifted. An Evidently report compares the logged requests with the training data. Docker Compose runs the API, Prometheus and a provisioned Grafana dashboard.
 7. **Hardened CI.** I added API smoke tests that run against the freshly trained model, and CI now keeps each MLflow run as a downloadable artifact.
 8. **Ran the drift experiment and documented it.** I sent a normal and a shifted batch through the full stack, captured the evidence, and wrote this README and [RUNNING.md](RUNNING.md).
+9. **Closed the loop with retraining on drift.** A drift verdict now triggers training on the newer month, a challenger-vs-production comparison on the same test split, and promotion only on improvement. It runs as a monthly GitHub workflow.
 
 ### 2. What challenges did I face?
 
-- **False drift alarms.** Evidently's default categorical test flagged a random sample of the *training data itself* as drifted, because about 260 taxi zones are too sparse for a few hundred requests. I measured the false-alarm rate against January-vs-January controls, switched the zone columns to chi-square, and rely on the "half of the columns" dataset rule.
+- **False drift alarms.** Evidently's default categorical test flagged a random sample of the *training data itself* as drifted, because about 260 taxi zones are too sparse for a few hundred requests. I measured the false-alarm rate against January-vs-January controls, switched the zone columns to chi-square, and require 3 of the 4 columns to drift. When I wired the drift check to retraining, a normal 600-request batch still had *both* zone columns flagged, which met the original "half of the columns" rule. Tabulating every test batch showed that 3 of 4 separates normal from shifted traffic in all of them.
 - **Errors that never showed up in Grafana.** Prometheus's `rate()` misses a counter's first jump when the series doesn't exist until the first error. The first 422s therefore showed a 0% error rate. The fix was to create the error series at zero when the API starts.
 - **A dashboard that never drew its charts.** A 5-second auto-refresh cancelled queries that took longer than 5 seconds under load, so the time-series panels stayed empty. Raising the refresh to 10 seconds fixed it, but finding it took reading Grafana's server logs, not the UI.
 - **CI without access to the data or the tracking server.** The DVC remote is a local folder, so CI downloads the source parquet instead. The MLflow store on the runner is thrown away after each job, so I upload it as an artifact to keep evidence of each training run.
@@ -195,7 +232,8 @@ Each step was a separate pull request, so the history shows how the system was b
 ### 3. What would I do differently with more time?
 
 - **Serve the model the registry chose.** Load `models:/green-taxi-ride-duration@production` at API startup instead of the latest DVC output, so the promotion decision actually controls what is served.
-- **Close the retraining loop.** Add a scheduled workflow that runs the drift report on recent traffic and, on `--fail-on-drift`, retrains on newer data and opens a PR with the new metrics.
+- **Deploy what the retraining loop promotes.** The monthly workflow already decides; with a shared MLflow server, it could promote in the real registry, and the API could reload `@production` without a restart.
+- **Monitor model quality, not only drift.** Join the actual durations to the prediction log once they arrive, and track live RMSE next to the drift scores.
 - **Use shared infrastructure.** A cloud DVC remote (S3/GCS), so CI can use `dvc pull` with byte-identical data, and a persistent MLflow tracking server instead of per-run artifacts.
 - **Alert, don't just display.** Add Grafana or Prometheus alert rules on error rate, latency and the live drift signals, and keep Prometheus data between restarts.
 - **Monitor drift continuously.** Run Evidently over sliding windows and push the drift scores to Prometheus, so statistical drift shows on the same dashboard as the operational metrics.
@@ -205,7 +243,9 @@ Each step was a separate pull request, so the history shows how the system was b
 
 ```text
 .
-├── .github/workflows/cml.yaml       # CI: train, test, store MLflow run, PR report
+├── .github/workflows/
+│   ├── cml.yaml                     # CI: train, test, store MLflow run, PR report
+│   └── retrain-on-drift.yaml        # monthly drift check + retraining
 ├── data/                            # DVC-tracked parquet (.dvc metadata in git)
 ├── monitoring/
 │   ├── prometheus.yaml              # scrape config
@@ -218,7 +258,8 @@ Each step was a separate pull request, so the history shows how the system was b
 │   ├── train.py                     # train, log, register, promote
 │   ├── api.py                       # FastAPI: /predict, /health, /metrics
 │   ├── send_sample_requests.py      # replay real (optionally shifted) trips
-│   └── generate_report.py           # Evidently drift report
+│   ├── generate_report.py           # Evidently drift report
+│   └── retrain_on_drift.py          # drift check -> retrain -> compare -> promote
 ├── tests/test_api.py                # API smoke tests
 ├── assets/screenshots/              # images used in this README
 ├── Dockerfile, docker-compose.yaml  # API + Prometheus + Grafana
