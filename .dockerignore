@@ -12,14 +12,6 @@ data/
 mlruns/
 mlartifacts/
 *.db*
-solution/.dvc/cache/
-solution/data/
-solution/models/
-solution/mlartifacts/
-solution/mlruns/
-solution/*.db*
-solution/monitoring/requests.csv
-solution/monitoring/reports/
 # Taxi project: model, reports and logs are mounted at runtime, not baked in.
 models/
 reports/

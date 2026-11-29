@@ -1,8 +1,8 @@
 {
-  "run_id": "d001ee50ec274ac9aa0c817f01f637d3",
+  "run_id": "3ff2d87b212c436fb9513b4c3515ede5",
   "rmse": 5.068847471880671,
   "model_name": "green-taxi-ride-duration",
-  "model_version": 5,
+  "model_version": 6,
   "promoted": false,
   "previous_production_rmse": 5.068847471880671
 }
