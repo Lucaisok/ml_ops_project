@@ -171,3 +171,4 @@ cython_debug/
 
 # Evidently drift reports
 /reports/*.html
+/reports/retrain_decision.json

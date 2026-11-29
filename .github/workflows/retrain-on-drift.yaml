@@ -1,0 +1,73 @@
+name: Retrain on drift
+
+# Monthly (when new TLC data is published) or on demand:
+#   1. train the baseline model (January) -> becomes `production` in a fresh MLflow store
+#   2. drift-check a newer month of real trips against the training data
+#   3. on dataset drift: retrain on that month, compare with production on the same
+#      test split, and promote only if the challenger wins
+# Use `distance_factor` > 1 to simulate drift and exercise the retraining path.
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+    inputs:
+      current_month:
+        description: "Month of 2024 whose trips are checked for drift (and used for retraining)"
+        default: "2"
+      distance_factor:
+        description: "Multiply trip_distance in the drift check to simulate drift (1 = real data)"
+        default: "1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+      # Inputs go through env, not inline ${{ }}, so they can't inject shell code.
+      CURRENT_MONTH: ${{ inputs.current_month || '2' }}
+      DISTANCE_FACTOR: ${{ inputs.distance_factor || '1.0' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.26"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # The DVC remote is local-only; fetch the training month from the source.
+      - name: Download training data
+        run: |
+          mkdir -p data
+          curl -L --fail -o data/green_tripdata_2024-01.parquet \
+            https://d37ci6vzurychx.cloudfront.net/trip-data/green_tripdata_2024-01.parquet
+
+      - name: Train baseline model (becomes production)
+        run: uv run dvc repro
+
+      - name: Check drift and retrain if needed
+        run: |
+          uv run python -m src.retrain_on_drift \
+            --current-month "$CURRENT_MONTH" \
+            --distance-factor "$DISTANCE_FACTOR"
+
+      - name: Upload drift report, decision and MLflow run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrain-on-drift-${{ github.run_number }}
+          path: |
+            reports/retrain_drift_report.html
+            reports/retrain_decision.json
+            reports/train_metrics.json
+            models/model.joblib
+            mlflow.db
+            mlruns/
+          if-no-files-found: warn
+          retention-days: 30
