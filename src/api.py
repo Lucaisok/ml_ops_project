@@ -34,6 +34,11 @@ HTTP_LATENCY = Histogram(
     "HTTP request latency in seconds.",
     ["method", "path"],
 )
+# Pre-create the error series at 0. Otherwise a series first appears already at its first value,
+# and Prometheus' rate() misses that jump: the first errors would never show on the dashboard.
+for _status in ("200", "422", "500"):
+    HTTP_REQUESTS.labels("POST", "/predict", _status)
+
 PREDICTIONS = Counter(
     "api_predictions_total",
     "Successful predictions served.",
