@@ -32,6 +32,11 @@ MODEL_PATH = MODEL_DIR / "model.joblib"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 METRICS_PATH = REPORTS_DIR / "train_metrics.json"
 
+# Every /predict call is appended here as one JSON line; Evidently reads it as "current" data.
+PREDICTION_LOG_PATH = Path(
+    os.getenv("PREDICTION_LOG_PATH", str(PROJECT_ROOT / "logs" / "predictions.jsonl"))
+)
+
 TAGS: dict[str, Any] = {
     "model": "linear regression",
     "developer": DEVELOPER,
