@@ -40,6 +40,24 @@ jobs:
           MLFLOW_TRACKING_URI: sqlite:///mlflow.db
         run: uv run dvc repro
 
+      - name: API smoke tests
+        run: uv run pytest -v
+
+      # The runner is thrown away after the job; keep the MLflow store as evidence of the run.
+      # Download it and browse with: uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
+      - name: Upload MLflow run and model
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-run-${{ github.run_number }}
+          path: |
+            mlflow.db
+            mlruns/
+            models/model.joblib
+            reports/train_metrics.json
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Publish CML report
         env:
           REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -48,4 +66,6 @@ jobs:
           echo '```json' >> report.md
           cat reports/train_metrics.json >> report.md
           echo '```' >> report.md
+          echo "" >> report.md
+          echo "API smoke tests passed. MLflow store: artifact \`mlflow-run-${{ github.run_number }}\` on the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})." >> report.md
           cml comment create report.md

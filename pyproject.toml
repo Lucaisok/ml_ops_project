@@ -28,6 +28,7 @@ dev = [
     "ipywidgets>=8.1.9",
     # MLflow records pip's version when packaging the notebook model.
     "pip>=26.0",
+    "pytest>=9.2.0",
 ]
 
 [tool.rumdl]
@@ -41,3 +42,11 @@ constraint-dependencies = ["certifi>=2026.10.19", "pip>=26.2.2"]
 [tool.pyright]
 typeCheckingMode = "strict"
 ignore = ["*.ipynb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    # fastapi.testclient still uses httpx; harmless for these tests.
+    "ignore:Using `httpx` with `starlette.testclient`",
+]
